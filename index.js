@@ -59,7 +59,35 @@ function mix(s,inv) {
     }
   }
 }
+// Word-oriented AES encryption for CTR keystream generation.
+const T0=new Uint32Array(256), T1=new Uint32Array(256), T2=new Uint32Array(256), T3=new Uint32Array(256);
+for(let i=0;i<256;i++) {
+  const a=S[i], b=M2[a], c=M3[a];
+  const t=((b<<24)|(a<<16)|(a<<8)|c)>>>0;
+  T0[i]=t; T1[i]=(t>>>8)|(t<<24); T2[i]=(t>>>16)|(t<<16); T3[i]=(t>>>24)|(t<<8);
+}
+function word(a,i) { return ((a[i]<<24)|(a[i+1]<<16)|(a[i+2]<<8)|a[i+3])>>>0; }
+function encryptFast(block,w) {
+  let a=word(block,0)^word(w,0), b=word(block,4)^word(w,4),
+      c=word(block,8)^word(w,8), d=word(block,12)^word(w,12);
+  for(let r=1;r<10;r++) {
+    const k=r*16;
+    const x=T0[a>>>24]^T1[(b>>>16)&255]^T2[(c>>>8)&255]^T3[d&255]^word(w,k);
+    const y=T0[b>>>24]^T1[(c>>>16)&255]^T2[(d>>>8)&255]^T3[a&255]^word(w,k+4);
+    const z=T0[c>>>24]^T1[(d>>>16)&255]^T2[(a>>>8)&255]^T3[b&255]^word(w,k+8);
+    const q=T0[d>>>24]^T1[(a>>>16)&255]^T2[(b>>>8)&255]^T3[c&255]^word(w,k+12);
+    a=x; b=y; c=z; d=q;
+  }
+  const out=new Uint8Array(16);
+  const v=[a,b,c,d];
+  for(let i=0;i<4;i++) {
+    const x=((S[v[i]>>>24]<<24)|(S[(v[(i+1)&3]>>>16)&255]<<16)|(S[(v[(i+2)&3]>>>8)&255]<<8)|S[v[(i+3)&3]&255])^word(w,160+i*4);
+    out[i*4]=x>>>24; out[i*4+1]=x>>>16; out[i*4+2]=x>>>8; out[i*4+3]=x;
+  }
+  return out;
+}
 function aes(block,w,inv) {
+  if(!inv) return encryptFast(block,w);
   const s=block.slice();
   if(inv) {
     add(s,w,10);

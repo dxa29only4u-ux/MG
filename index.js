@@ -102,8 +102,15 @@ function counter(iv,block) {
   }
   return c;
 }
-function decryptStream(body,w,iv,offset) {
+function decryptStream(body,w,iv,offset,key) {
   const reader=body.getReader();
+  // Prefer native WebCrypto when exposed by the host; retain JS fallback.
+  const subtle=typeof crypto!=="undefined" && crypto.subtle;
+  let nativeKey=null;
+  if(subtle) {
+    try { nativeKey=subtle.importKey("raw",key,{name:"AES-CTR"},false,["decrypt"]).catch(()=>null); }
+    catch(e) { nativeKey=null; }
+  }
   let pos=offset, mask=null, used=16;
   if(offset%16) {
     mask=aes(counter(iv,Math.floor(offset/16)),w,false);
@@ -113,7 +120,21 @@ function decryptStream(body,w,iv,offset) {
     async pull(controller) {
       const part=await reader.read();
       if(part.done) { controller.close(); return; }
-      const input=part.value, output=new Uint8Array(input.length);
+      const input=part.value;
+      const nk=nativeKey && await nativeKey;
+      if(nk) {
+        const skip=pos%16;
+        const padded=new Uint8Array(skip+input.length);
+        padded.set(input,skip);
+        try {
+          const result=await subtle.decrypt({name:"AES-CTR",counter:counter(iv,Math.floor(pos/16)),length:64},nk,padded);
+          pos+=input.length;
+          used=16;
+          controller.enqueue(new Uint8Array(result,skip));
+          return;
+        } catch(e) { nativeKey=null; }
+      }
+      const output=new Uint8Array(input.length);
       for(let i=0;i<input.length;i++) {
         if(used===16) { mask=aes(counter(iv,Math.floor(pos/16)),w,false); used=0; }
         output[i]=input[i]^mask[used++]; pos++;
@@ -132,7 +153,7 @@ function parseLink(url) {
   const key=new Uint8Array(16), iv=new Uint8Array(16);
   for(let i=0;i<16;i++) key[i]=raw[i]^raw[i+16];
   iv.set(raw.slice(16,24));
-  return {id:m[1],w:expand(key),iv};
+  return {id:m[1],w:expand(key),iv,key};
 }
 gopeed.events.onResolve(async function(ctx) {
   const f=parseLink(ctx.req.rawUrl || ctx.req.url);
@@ -157,7 +178,7 @@ gopeed.events.onResolve(async function(ctx) {
     if(ranged) headers.Range="bytes="+offset+"-"+(end>=0?end:"");
     const r=await fetch(data.g,{headers:headers});
     if(r.status!==(ranged?206:200)||!r.body) throw new Error("MEGA download HTTP "+r.status);
-    return decryptStream(r.body,f.w,f.iv,offset);
+    return decryptStream(r.body,f.w,f.iv,offset,f.key);
   };
   const url=await gopeed.runtime.blob.createObjectURL(open,{size:size,range:true});
   ctx.res={name:name,range:true,files:[{name:name,size:size,req:{url:url}}]};

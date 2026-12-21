@@ -148,14 +148,17 @@ gopeed.events.onResolve(async function(ctx) {
   const name=String(attr.n||f.id).replace(/[\\/\x00-\x1f]/g,"_");
   const size=Number(data.s);
   if(!Number.isSafeInteger(size)||size<0) throw new Error("Invalid file size");
-  const open=async function(offset) {
+  const open=async function({offset=0,end=-1}={}) {
     offset=Number(offset)||0;
+    end=Number(end);
     if(!Number.isSafeInteger(offset)||offset<0||offset>size) throw new Error("Invalid offset");
     const headers={};
-    if(offset) headers.Range="bytes="+offset+"-";
+    const ranged=offset>0 || end>=0;
+    if(ranged) headers.Range="bytes="+offset+"-"+(end>=0?end:"");
     const r=await fetch(data.g,{headers:headers});
-    if(r.status!==(offset?206:200)||!r.body) throw new Error("MEGA download HTTP "+r.status);
+    if(r.status!==(ranged?206:200)||!r.body) throw new Error("MEGA download HTTP "+r.status);
     return decryptStream(r.body,f.w,f.iv,offset);
   };
-  ctx.res={name:name,range:true,files:[{name:name,size:size,req:{url:URL.createObjectURL(open)}}]};
+  const url=await gopeed.runtime.blob.createObjectURL(open,{size:size,range:true});
+  ctx.res={name:name,range:true,files:[{name:name,size:size,req:{url:url}}]};
 });

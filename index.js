@@ -41,6 +41,8 @@ function shift(s,inv) {
   for(let r=0;r<4;r++) for(let c=0;c<4;c++)
     s[4*c+r]=t[4*((c+(inv?4-r:r))%4)+r];
 }
+const M2=new Uint8Array(256), M3=new Uint8Array(256);
+for(let i=0;i<256;i++) { M2[i]=mul(i,2); M3[i]=M2[i]^i; }
 function mix(s,inv) {
   for(let c=0;c<4;c++) {
     const i=4*c,a=s[i],b=s[i+1],d=s[i+2],e=s[i+3];
@@ -50,10 +52,10 @@ function mix(s,inv) {
       s[i+2]=mul(a,13)^mul(b,9)^mul(d,14)^mul(e,11);
       s[i+3]=mul(a,11)^mul(b,13)^mul(d,9)^mul(e,14);
     } else {
-      s[i]=mul(a,2)^mul(b,3)^d^e;
-      s[i+1]=a^mul(b,2)^mul(d,3)^e;
-      s[i+2]=a^b^mul(d,2)^mul(e,3);
-      s[i+3]=mul(a,3)^b^d^mul(e,2);
+      s[i]=M2[a]^M3[b]^d^e;
+      s[i+1]=a^M2[b]^M3[d]^e;
+      s[i+2]=a^b^M2[d]^M3[e];
+      s[i+3]=M3[a]^b^d^M2[e];
     }
   }
 }

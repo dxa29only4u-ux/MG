@@ -1,0 +1,24 @@
+{
+  "name": "mega",
+  "author": "dxa29only4u-ux",
+  "title": "MEGA Downloader",
+  "description": "Experimental public MEGA file resolver for Gopeed",
+  "version": "0.1.0",
+  "homepage": "https://github.com/dxa29only4u-ux/MG",
+  "repository": {
+    "url": "https://github.com/dxa29only4u-ux/MG"
+  },
+  "scripts": [
+    {
+      "event": "onResolve",
+      "match": {
+        "urls": [
+          "https://mega.nz/*",
+          "https://mega.co.nz/*"
+        ]
+      },
+      "entry": "index.js"
+    }
+  ],
+  "settings": []
+}

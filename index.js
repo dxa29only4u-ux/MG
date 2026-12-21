@@ -67,7 +67,7 @@ for(let i=0;i<256;i++) {
   T0[i]=t; T1[i]=(t>>>8)|(t<<24); T2[i]=(t>>>16)|(t<<16); T3[i]=(t>>>24)|(t<<8);
 }
 function word(a,i) { return ((a[i]<<24)|(a[i+1]<<16)|(a[i+2]<<8)|a[i+3])>>>0; }
-function encryptFast(block,w) {
+function encryptFast(block,w,out=new Uint8Array(16)) {
   let a=word(block,0)^word(w,0), b=word(block,4)^word(w,4),
       c=word(block,8)^word(w,8), d=word(block,12)^word(w,12);
   for(let r=1;r<10;r++) {
@@ -78,7 +78,6 @@ function encryptFast(block,w) {
     const q=T0[d>>>24]^T1[(a>>>16)&255]^T2[(b>>>8)&255]^T3[c&255]^word(w,k+12);
     a=x; b=y; c=z; d=q;
   }
-  const out=new Uint8Array(16);
   const v=[a,b,c,d];
   for(let i=0;i<4;i++) {
     const x=((S[v[i]>>>24]<<24)|(S[(v[(i+1)&3]>>>16)&255]<<16)|(S[(v[(i+2)&3]>>>8)&255]<<8)|S[v[(i+3)&3]&255])^word(w,160+i*4);
@@ -130,19 +129,21 @@ function counter(iv,block) {
   }
   return c;
 }
+// Reuse the counter and keystream buffers instead of allocating per AES block.
 function decryptStream(body,w,iv,offset,key) {
   const reader=body.getReader();
-  // Prefer native WebCrypto when exposed by the host; retain JS fallback.
   const subtle=typeof crypto!=="undefined" && crypto.subtle;
   let nativeKey=null;
   if(subtle) {
     try { nativeKey=subtle.importKey("raw",key,{name:"AES-CTR"},false,["decrypt"]).catch(()=>null); }
-    catch(e) { nativeKey=null; }
+    catch(e) {}
   }
-  let pos=offset, mask=null, used=16;
-  if(offset%16) {
-    mask=aes(counter(iv,Math.floor(offset/16)),w,false);
-    used=offset%16;
+  const ctr=counter(iv,Math.floor(offset/16)), mask=new Uint8Array(16);
+  let used=offset%16, pos=offset, ready=false;
+  function nextMask() {
+    encryptFast(ctr,w,mask);
+    for(let i=15;i>=8;i--) { ctr[i]=(ctr[i]+1)&255; if(ctr[i]) break; }
+    ready=true;
   }
   return new ReadableStream({
     async pull(controller) {
@@ -151,25 +152,28 @@ function decryptStream(body,w,iv,offset,key) {
       const input=part.value;
       const nk=nativeKey && await nativeKey;
       if(nk) {
-        const skip=pos%16;
-        const padded=new Uint8Array(skip+input.length);
+        const skip=pos%16, padded=new Uint8Array(skip+input.length);
         padded.set(input,skip);
         try {
           const result=await subtle.decrypt({name:"AES-CTR",counter:counter(iv,Math.floor(pos/16)),length:64},nk,padded);
           pos+=input.length;
-          used=16;
           controller.enqueue(new Uint8Array(result,skip));
           return;
         } catch(e) {
           nativeKey=null;
-          if(pos%16) { mask=aes(counter(iv,Math.floor(pos/16)),w,false); used=pos%16; }
+          ctr.set(counter(iv,Math.floor(pos/16)));
+          used=pos%16; ready=false;
         }
       }
       const output=new Uint8Array(input.length);
-      for(let i=0;i<input.length;i++) {
-        if(used===16) { mask=aes(counter(iv,Math.floor(pos/16)),w,false); used=0; }
-        output[i]=input[i]^mask[used++]; pos++;
+      let i=0;
+      while(i<input.length) {
+        if(!ready || used===16) { nextMask(); if(used===16) used=0; }
+        const n=Math.min(16-used,input.length-i);
+        for(let j=0;j<n;j++) output[i+j]=input[i+j]^mask[used+j];
+        i+=n; used+=n;
       }
+      pos+=input.length;
       controller.enqueue(output);
     },
     cancel(reason) { return reader.cancel(reason); }

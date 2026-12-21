@@ -135,7 +135,7 @@ function parseLink(url) {
   return {id:m[1],w:expand(key),iv};
 }
 gopeed.events.onResolve(async function(ctx) {
-  const f=parseLink(ctx.req.url);
+  const f=parseLink(ctx.req.rawUrl || ctx.req.url);
   const response=await fetch("https://g.api.mega.co.nz/cs?id="+Date.now(),{
     method:"POST",headers:{"Content-Type":"application/json"},
     body:JSON.stringify([{a:"g",g:1,p:f.id}])

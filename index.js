@@ -132,7 +132,10 @@ function decryptStream(body,w,iv,offset,key) {
           used=16;
           controller.enqueue(new Uint8Array(result,skip));
           return;
-        } catch(e) { nativeKey=null; }
+        } catch(e) {
+          nativeKey=null;
+          if(pos%16) { mask=aes(counter(iv,Math.floor(pos/16)),w,false); used=pos%16; }
+        }
       }
       const output=new Uint8Array(input.length);
       for(let i=0;i<input.length;i++) {

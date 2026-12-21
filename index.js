@@ -1,0 +1,159 @@
+// Experimental MEGA public-file resolver. No integrity verification yet.
+function b64(s) {
+  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  let out = [], acc = 0, bits = 0;
+  for (const c of s.replace(/=+$/, "")) {
+    const n = chars.indexOf(c);
+    if (n < 0) throw new Error("Invalid base64url");
+    acc = (acc << 6) | n; bits += 6;
+    if (bits >= 8) { bits -= 8; out.push((acc >>> bits) & 255); }
+  }
+  return new Uint8Array(out);
+}
+function mul(a,b) {
+  let r=0;
+  while(b) { if(b&1) r^=a; a=((a<<1)^((a&128)?0x11b:0))&255; b>>=1; }
+  return r;
+}
+function rot(x,n) { return ((x<<n)|(x>>>(8-n)))&255; }
+const S=new Uint8Array(256), IS=new Uint8Array(256);
+for(let x=0;x<256;x++) {
+  let y=0;
+  if(x) { y=1; for(let i=0;i<254;i++) y=mul(y,x); }
+  const v=y^rot(y,1)^rot(y,2)^rot(y,3)^rot(y,4)^99;
+  S[x]=v; IS[v]=x;
+}
+function expand(key) {
+  const w=new Uint8Array(176); w.set(key);
+  let p=16, rc=1;
+  while(p<176) {
+    let t=Array.from(w.slice(p-4,p));
+    if(p%16===0) {
+      t=[S[t[1]]^rc,S[t[2]],S[t[3]],S[t[0]]]; rc=mul(rc,2);
+    }
+    for(let j=0;j<4;j++,p++) w[p]=w[p-16]^t[j];
+  }
+  return w;
+}
+function add(s,w,r) { for(let i=0;i<16;i++) s[i]^=w[r*16+i]; }
+function shift(s,inv) {
+  const t=s.slice();
+  for(let r=0;r<4;r++) for(let c=0;c<4;c++)
+    s[4*c+r]=t[4*((c+(inv?4-r:r))%4)+r];
+}
+function mix(s,inv) {
+  for(let c=0;c<4;c++) {
+    const i=4*c,a=s[i],b=s[i+1],d=s[i+2],e=s[i+3];
+    if(inv) {
+      s[i]=mul(a,14)^mul(b,11)^mul(d,13)^mul(e,9);
+      s[i+1]=mul(a,9)^mul(b,14)^mul(d,11)^mul(e,13);
+      s[i+2]=mul(a,13)^mul(b,9)^mul(d,14)^mul(e,11);
+      s[i+3]=mul(a,11)^mul(b,13)^mul(d,9)^mul(e,14);
+    } else {
+      s[i]=mul(a,2)^mul(b,3)^d^e;
+      s[i+1]=a^mul(b,2)^mul(d,3)^e;
+      s[i+2]=a^b^mul(d,2)^mul(e,3);
+      s[i+3]=mul(a,3)^b^d^mul(e,2);
+    }
+  }
+}
+function aes(block,w,inv) {
+  const s=block.slice();
+  if(inv) {
+    add(s,w,10);
+    for(let r=9;r>=0;r--) {
+      shift(s,true); for(let i=0;i<16;i++) s[i]=IS[s[i]];
+      add(s,w,r); if(r) mix(s,true);
+    }
+  } else {
+    add(s,w,0);
+    for(let r=1;r<=10;r++) {
+      for(let i=0;i<16;i++) s[i]=S[s[i]];
+      shift(s,false); if(r<10) mix(s,false); add(s,w,r);
+    }
+  }
+  return s;
+}
+function utf8(bytes) {
+  let s="";
+  for(const b of bytes) s+="%"+b.toString(16).padStart(2,"0");
+  return decodeURIComponent(s);
+}
+function attributes(encoded,w) {
+  const b=b64(encoded); let prev=new Uint8Array(16), out=[];
+  if(b.length%16) throw new Error("Invalid attributes");
+  for(let i=0;i<b.length;i+=16) {
+    const block=b.slice(i,i+16), plain=aes(block,w,true);
+    for(let j=0;j<16;j++) out.push(plain[j]^prev[j]);
+    prev=block;
+  }
+  while(out.length && out[out.length-1]===0) out.pop();
+  const str=utf8(out);
+  if(!str.startsWith("MEGA")) throw new Error("Invalid MEGA key");
+  return JSON.parse(str.slice(4));
+}
+function counter(iv,block) {
+  const c=iv.slice();
+  for(let i=15;i>=8 && block;i--) {
+    const n=c[i]+(block%256); c[i]=n&255;
+    block=Math.floor(block/256)+(n>>>8);
+  }
+  return c;
+}
+function decryptStream(body,w,iv,offset) {
+  const reader=body.getReader();
+  let pos=offset, mask=null, used=16;
+  if(offset%16) {
+    mask=aes(counter(iv,Math.floor(offset/16)),w,false);
+    used=offset%16;
+  }
+  return new ReadableStream({
+    async pull(controller) {
+      const part=await reader.read();
+      if(part.done) { controller.close(); return; }
+      const input=part.value, output=new Uint8Array(input.length);
+      for(let i=0;i<input.length;i++) {
+        if(used===16) { mask=aes(counter(iv,Math.floor(pos/16)),w,false); used=0; }
+        output[i]=input[i]^mask[used++]; pos++;
+      }
+      controller.enqueue(output);
+    },
+    cancel(reason) { return reader.cancel(reason); }
+  });
+}
+function parseLink(url) {
+  let m=url.match(/^https:\/\/(?:mega\.nz|mega\.co\.nz)\/file\/([\w-]+)#([\w-]+)(?:\?.*)?$/);
+  if(!m) m=url.match(/^https:\/\/(?:mega\.nz|mega\.co\.nz)\/#!([\w-]+)!([\w-]+)$/);
+  if(!m) throw new Error("Only public MEGA file links are supported");
+  const raw=b64(m[2]);
+  if(raw.length!==32) throw new Error("Invalid MEGA file key");
+  const key=new Uint8Array(16), iv=new Uint8Array(16);
+  for(let i=0;i<16;i++) key[i]=raw[i]^raw[i+16];
+  iv.set(raw.slice(16,24));
+  return {id:m[1],w:expand(key),iv};
+}
+gopeed.events.onResolve(async function(ctx) {
+  const f=parseLink(ctx.req.url);
+  const response=await fetch("https://g.api.mega.co.nz/cs?id="+Date.now(),{
+    method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify([{a:"g",g:1,p:f.id}])
+  });
+  if(!response.ok) throw new Error("MEGA API HTTP "+response.status);
+  const data=(await response.json())[0];
+  if(!data || typeof data!=="object" || !data.g || !data.at)
+    throw new Error("MEGA API error: "+JSON.stringify(data));
+  const attr=attributes(data.at,f.w);
+  const name=String(attr.n||f.id).replace(/[\\/\x00-\x1f]/g,"_");
+  const size=Number(data.s);
+  if(!Number.isSafeInteger(size)||size<0) throw new Error("Invalid file size");
+  const open=async function(offset) {
+    offset=Number(offset)||0;
+    if(!Number.isSafeInteger(offset)||offset<0||offset>size) throw new Error("Invalid offset");
+    const headers={};
+    if(offset) headers.Range="bytes="+offset+"-";
+    const r=await fetch(data.g,{headers:headers});
+    if(r.status!==(offset?206:200)||!r.body) throw new Error("MEGA download HTTP "+r.status);
+    return decryptStream(r.body,f.w,f.iv,offset);
+  };
+  ctx.res={name:name,range:true,files:[{name:name,size:size,req:{url:URL.createObjectURL(open)}}]};
+});
